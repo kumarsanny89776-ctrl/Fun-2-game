@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flappy Bird — Fixed Robust</title>
+  <style>
+    html,body { height:100%; margin:0; }
+    body {
+      display:flex;
+      justify-content:center;
+      align-items:center;
+      background:#70c5ce;
+      font-family: Arial, sans-serif;
+      position:relative;
+      overflow:hidden;
+    }
+    canvas {
+      background: linear-gradient(#70c5ce,#4ec0ca);
+      box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+      border-radius:12px;
+      display:block;
+    }
+    #restartBtn {
+      position:absolute;
+      display:none;
+      padding:12px 20px;
+      font-size:18px;
+      border:none;
+      border-radius:10px;
+      background:#ffcc00;
+      cursor:pointer;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.15);
+      transform:translate(-50%,-50%);
+      z-index:999;
+    }
+    /* small helper for debug overlay */
+    #debug {
+      position: absolute;
+      left:10px;
+      bottom:10px;
+      background: rgba(0,0,0,0.35);
+      color:#fff;
+      padding:6px 8px;
+      border-radius:6px;
+      font-size:12px;
+      max-width:300px;
+    }
+  </style>
+</head>
+<body>
+  <!-- Optional asset elements. If you don't have the files, leave them or update the src paths. -->
+  <img id="birdImg" src="bird.jpg" alt="" style="display:none" />
+  <img id="pipeImg" src="bird.png" alt="" style="display:none" />
+  <img id="bgImg"   src="bir.png" alt="" style="display:none" />
+
+  <audio id="bgMusic" src="H.mp3" loop></audio>
+  <audio id="hitSound" src="L.mp3"></audio>
+
+  <canvas id="gameCanvas"></canvas>
+  <button id="restartBtn">Restart</button>
+
+  <div id="debug">Debug: ready</div>
+
+  <script>
+  (function(){
+    // Elements
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const restartBtn = document.getElementById('restartBtn');
+    const debug = document.getElementById('debug');
+
+    // Asset elements
+    const birdImgEl = document.getElementById('birdImg');
+    const pipeImgEl = document.getElementById('pipeImg');
+    const bgImgEl   = document.getElementById('bgImg');
+    const bgMusic   = document.getElementById('bgMusic');
+    const hitSound  = document.getElementById('hitSound');
+
+    // State for loaded assets
+    let assets = {
+      bird: { loaded: false, el: birdImgEl },
+      pipe: { loaded: false, el: pipeImgEl },
+      bg:   { loaded: false, el: bgImgEl }
+    };
+
+    // Preload images with handlers
+    function preloadImage(imgEl, key){
+      if(!imgEl || !imgEl.src) {
+        console.warn(`No src for ${key}`);
+        return Promise.resolve();
+      }
+      return new Promise((res) => {
+        if(imgEl.complete && imgEl.naturalWidth !== 0){
+          assets[key].loaded = true;
+          console.log(`${key} already loaded`);
+          return res();
+        }
+        imgEl.addEventListener('load', () => {
+          assets[key].loaded = true;
+          console.log(`${key} loaded`);
+          res();
+        }, {once:true});
+        imgEl.addEventListener('error', (e) => {
+          console.warn(`${key} failed to load:`, imgEl.src);
+          res(); // resolve anyway; code will fallback
+        }, {once:true});
+      });
+    }
+
+    // Preload all
+    Promise.all([
+      preloadImage(birdImgEl, 'bird'),
+      preloadImage(pipeImgEl, 'pipe'),
+      preloadImage(bgImgEl, 'bg')
+    ]).then(() => {
+      debug.textContent = 'Credit by - Santosh Pagal';
+      console.log('Asset preload done.', assets);
+    });
+
+    // Responsive canvas sizing
+    function resizeCanvas(){
+      // cap width for nicer look
+      canvas.width = Math.min(window.innerWidth - 20, 900);
+      canvas.height = Math.min(window.innerHeight - 20, 1600);
+      positionRestartBtn(); // keep button in the right place if visible
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // Game variables (responsive)
+    let birdX = 120;
+    let birdY = canvas.height / 2;
+    let birdSize = 22;
+    let gravity = 0.35;
+    let velocity = 0;
+    let jump = -9;
+
+    let pipes = [];
+    let pipeWidth = 70;
+    let gap = Math.max(140, Math.floor(canvas.height * 0.32));
+    let frame = 0;
+
+    let score = 0;
+    let bestScore = parseInt(localStorage.getItem('flappy_best') || '0', 10);
+
+    let gameStarted = false;
+    let gameOver = false;
+
+    // RAF control
+    let rafId = null;
+
+    // Debug helper
+    function setDebug(txt){
+      if(debug) debug.textContent = 'Debug: ' + txt;
+      console.log(txt);
+    }
+
+    // Draw background
+    function drawBackground(){
+      if(assets.bg.loaded){
+        try{
+          ctx.drawImage(bgImgEl, 0, 0, canvas.width, canvas.height);
+          return;
+        } catch(e){
+          // fallback to gradient
+        }
+      }
+      const grd = ctx.createLinearGradient(0,0,0,canvas.height);
+      grd.addColorStop(0, '#70c5ce');
+      grd.addColorStop(1, '#4ec0ca');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+    }
+
+    // Draw bird (image or circle)
+    function drawBird(){
+      if(assets.bird.loaded){
+        const w = birdSize*2.4;
+        const h = birdSize*2.4;
+        ctx.drawImage(birdImgEl, birdX - w/2, birdY - h/2, w, h);
+        return;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.fillStyle = 'yellow';
+      ctx.strokeStyle = '#c9a900';
+      ctx.lineWidth = 2;
+      ctx.arc(birdX, birdY, birdSize, 0, Math.PI*2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw pipes (images or rectangles)
+    function drawPipes(){
+      ctx.fillStyle = '#1f8b2e';
+      ctx.strokeStyle = '#166818';
+      pipes.forEach(p => {
+        if(assets.pipe.loaded){
+          // top pipe (draw flipped)
+          ctx.save();
+          ctx.translate(p.x + pipeWidth/2, p.top - (pipeWidth/2));
+          ctx.scale(1, -1);
+          ctx.drawImage(pipeImgEl, -pipeWidth/2, 0, pipeWidth, Math.max(p.top, 60));
+          ctx.restore();
+          // bottom pipe
+          ctx.drawImage(pipeImgEl, p.x, p.top + gap, pipeWidth, canvas.height - p.top - gap + 60);
+        } else {
+          ctx.fillRect(p.x, 0, pipeWidth, p.top);
+          ctx.fillRect(p.x, p.top + gap, pipeWidth, canvas.height - p.top - gap);
+          ctx.strokeRect(p.x, 0, pipeWidth, p.top);
+          ctx.strokeRect(p.x, p.top + gap, pipeWidth, canvas.height - p.top - gap);
+        }
+      });
+    }
+
+    // Spawn & update pipes
+    function updatePipes(){
+      // update gap responsive in case of resize
+      gap = Math.max(120, Math.floor(canvas.height * 0.32));
+      // spawn rate based on width
+      const spawnRate = Math.max(100, Math.floor(160 - (canvas.width/50)));
+      if(frame % spawnRate === 0){
+        const top = Math.random() * (canvas.height - gap - 120) + 60;
+        pipes.push({ x: canvas.width + 10, top: top, passed: false });
+      }
+      pipes.forEach(p => p.x -= 3);
+      pipes.forEach(p => {
+        if(!p.passed && (p.x + pipeWidth) < birdX){
+          p.passed = true;
+          score++;
+        }
+      });
+      pipes = pipes.filter(p => p.x + pipeWidth > -100);
+    }
+
+    // Collision detection
+    function checkCollision(){
+      // top/bottom
+      if(birdY - birdSize < 0 || birdY + birdSize > canvas.height){
+        return true;
+      }
+      // pipes
+      for(const p of pipes){
+        if(
+          birdX + birdSize > p.x &&
+          birdX - birdSize < p.x + pipeWidth &&
+          (birdY - birdSize < p.top || birdY + birdSize > p.top + gap)
+        ){
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Draw score
+    function drawScore(){
+      ctx.fillStyle = 'red';
+      ctx.font = '39px Arial';
+      ctx.textAlign = 'left';
+      ctx.fillText(score, 16, 44);
+    }
+
+    // Start menu
+    function drawStartMenu(){
+      drawBackground();
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      ctx.fillStyle = 'white';
+      ctx.textAlign = 'center';
+      ctx.font = '56px Arial';
+      ctx.fillText('FLAPPY BIRD', canvas.width/2, canvas.height/2 - 80);
+
+      ctx.font = '20px Arial';
+      ctx.fillText('Tap or press any key to start', canvas.width/2, canvas.height/2 - 30);
+
+      ctx.font = '18px Arial';
+      ctx.fillText('Press Space / Tap to flap', canvas.width/2, canvas.height/2 + 10);
+      ctx.fillText('Best: ' + bestScore, canvas.width/2, canvas.height/2 + 50);
+    }
+
+    // Game over menu
+    function drawGameOver(){
+      drawBackground();
+      drawPipes();
+      drawBird();
+
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      ctx.fillStyle = 'white';
+      ctx.textAlign = 'center';
+      ctx.font = '52px Arial';
+      ctx.fillText('GAME OVER', canvas.width/2, canvas.height/2 - 80);
+
+      ctx.font = '28px Arial';
+      ctx.fillText('Score: ' + score, canvas.width/2, canvas.height/2 - 20);
+      ctx.fillText('Best: ' + bestScore, canvas.width/2, canvas.height/2 + 24);
+
+      // show restart button
+      restartBtn.style.display = 'block';
+      positionRestartBtn();
+    }
+
+    // Position restart button centered relative to canvas
+    function positionRestartBtn(){
+      const rect = canvas.getBoundingClientRect();
+      const left = rect.left + rect.width/2;
+      const top = rect.top + rect.height/2 + 80;
+      restartBtn.style.left = left + 'px';
+      restartBtn.style.top = top + 'px';
+    }
+
+    // Reset / initialize
+    function resetGame(){
+      birdY = canvas.height / 2;
+      birdX = Math.min(120, canvas.width*0.15);
+      velocity = 0;
+      pipes = [];
+      frame = 0;
+      score = 0;
+      gameOver = false;
+      restartBtn.style.display = 'none';
+      if(!gameStarted) gameStarted = true;
+      // start loop if not running
+      if(!rafId){
+        rafId = requestAnimationFrame(loop);
+      }
+    }
+
+    // Main loop
+    function loop(){
+      // clear
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+
+      // Start menu
+      if(!gameStarted){
+        drawStartMenu();
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+
+      // If game over: draw Game Over and stop updating
+      if(gameOver){
+        drawGameOver();
+        cancelAnimationFrame(rafId);
+        rafId = null;
+        return;
+      }
+
+      // Update physics
+      velocity += gravity;
+      velocity *= 0.99; // damping
+      birdY += velocity;
+
+      // Draw
+      drawBackground();
+      drawPipes();
+      drawBird();
+      drawScore();
+
+      // Update
+      updatePipes();
+
+      // collision check
+      if(checkCollision()){
+        gameOver = true;
+        // play hit sound (if allowed)
+        try { hitSound.currentTime = 0; hitSound.play().catch(()=>{}); } catch(e){}
+        // pause bg music
+        try { bgMusic.pause(); } catch(e){}
+        if(score > bestScore){
+          bestScore = score;
+          localStorage.setItem('flappy_best', String(bestScore));
+        }
+        // render one last frame that shows game over overlay
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+
+      frame++;
+      rafId = requestAnimationFrame(loop);
+    }
+
+    // Input handlers - unified
+    function flapOrStart(e){
+      // prevent multiple rapid touch default behaviors
+      if(e && e.preventDefault) e.preventDefault();
+
+      // First user interaction: many browsers require a user gesture to enable audio
+      if(!gameStarted){
+        gameStarted = true;
+        // Try to play background music only after user gesture
+        try {
+          bgMusic.currentTime = 0;
+          bgMusic.volume = 0.5;
+          bgMusic.play().catch(err => {
+            // autoplay blocked; will play after a direct user gesture (next flap)
+            console.warn('bgMusic play blocked by browser:', err);
+          });
+        } catch(err){ console.warn('bgMusic play error', err); }
+        // start the game properly
+        resetGame();
+        return;
+      }
+
+      if(gameOver){
+        // restart on tap when game over: also ensure music starts again on gesture
+        try { bgMusic.currentTime = 0; bgMusic.play().catch(()=>{}); } catch(e){}
+        resetGame();
+        return;
+      }
+
+      // regular flap
+      velocity = jump;
+    }
+
+    // keyboard: space/up/any
+    window.addEventListener('keydown', (ev) => {
+      // restrict to common keys; but we allow any key to start/flap for simplicity
+      if(ev.code === 'Space' || ev.code === 'ArrowUp' || ev.key.length === 1){
+        ev.preventDefault();
+        flapOrStart(ev);
+      } else {
+        // other keys also start/flap
+        flapOrStart(ev);
+      }
+    }, false);
+
+    // mouse and touch
+    canvas.addEventListener('mousedown', flapOrStart);
+    canvas.addEventListener('touchstart', (e) => { flapOrStart(e); }, {passive:false});
+
+    // restart button
+    restartBtn.addEventListener('click', () => {
+      try { bgMusic.currentTime = 0; bgMusic.play().catch(()=>{}); } catch(e){}
+      resetGame();
+    });
+
+    // Draw an initial menu frame
+    rafId = requestAnimationFrame(loop);
+
+    // Helpful console hints for debugging common issues:
+    setTimeout(() => {
+      const missing = [];
+      if(!assets.bird.loaded) missing.push('bird.png');
+      if(!assets.pipe.loaded) missing.push('pipe.png');
+      if(!assets.bg.loaded) missing.push('bg.png');
+      if(missing.length) {
+        setDebug('Missing assets: ' + missing.join(', ') + ' (fallbacks used). Check file names & paths.');
+      } else {
+       ('Santosh pagal.');
+      }
+
+      // Check audio existence
+      if(!bgMusic || !bgMusic.src) console.warn('Credit by - Santosh Pagal');
+      if(!hitSound || !hitSound.src) console.warn('hitSound missing or missing src (gameover.mp3).');
+    }, 600);
+  })();
+  </script>
+</body>
+</html>
